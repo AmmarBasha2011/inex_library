@@ -1,4 +1,22 @@
+import re
 import sqlite3
+
+_IDENTIFIER = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+_COLUMN_TYPE = re.compile(r'^[A-Za-z0-9_ (),.]+$')
+
+
+def _identifier(name, what):
+    '''Return name if it is a plain SQL identifier, otherwise raise ValueError.'''
+    if not isinstance(name, str) or not _IDENTIFIER.match(name):
+        raise ValueError(f"Invalid {what}: {name!r}")
+    return name
+
+
+def _column_type(definition):
+    '''Return a column definition such as 'TEXT NOT NULL' if it has no quotes, semicolons or comments.'''
+    if not isinstance(definition, str) or not _COLUMN_TYPE.match(definition):
+        raise ValueError(f"Invalid column type: {definition!r}")
+    return definition
 
 class Database:
     '''
@@ -58,8 +76,13 @@ class Database:
         '''
         
         try:
+            table_name = _identifier(table_name, "table name")
+            definitions = ", ".join(
+                f"{_identifier(column_name, 'column name')} {_column_type(column_type)}"
+                for column_name, column_type in columns.items()
+            )
             cursor = self.connection.cursor()
-            cursor.execute(f'CREATE TABLE IF NOT EXISTS {table_name} ({", ".join([f"{column_name} {column_type}" for column_name, column_type in columns.items()])})')
+            cursor.execute(f'CREATE TABLE IF NOT EXISTS {table_name} ({definitions})')
             return True
         except sqlite3.Error as e:
             print(f"An error occurred: {e}")
@@ -83,18 +106,24 @@ class Database:
         - The type parameter should be "one" or "all".
         '''
         
+        if type not in ("one", "all"):
+            print("Invalid type")
+            return []
+
+        table_name = _identifier(table_name, "table name")
+        column_list = ", ".join("*" if column == "*" else _identifier(column, "column name") for column in columns)
+        query = f'SELECT {column_list} FROM {table_name}'
+        parameters = ()
+        if where and where[0] is not None:
+            # where = [condition, value, ...]: the condition uses ? placeholders and the
+            # values are bound by sqlite3, as in the README example.
+            query += f' WHERE {where[0]}'
+            parameters = tuple(where[1:])
+
         try:
-            if type == "one":
-                cursor = self.connection.cursor()
-                cursor.execute(f'SELECT {", ".join(columns)} FROM {table_name} WHERE {" AND ".join(where)}', (where[1],))
-                return cursor.fetchone()
-            elif type == "all":
-                cursor = self.connection.cursor()
-                cursor.execute(f'SELECT {", ".join(columns)} FROM {table_name} WHERE {" AND ".join(where)}', (where[1],))
-                return cursor.fetchall()
-            else:
-                print("Invalid type")
-                return []
+            cursor = self.connection.cursor()
+            cursor.execute(query, parameters)
+            return cursor.fetchone() if type == "one" else cursor.fetchall()
         except sqlite3.Error as e:
             print(f"An error occurred: {e}")
             return []
